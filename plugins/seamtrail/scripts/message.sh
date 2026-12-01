@@ -24,18 +24,24 @@
 # the guard finds nothing to change, and the call auto mode checked is the call that runs. The values are what the
 # guard itself gives an empty call, once this message's ticket numbers (tickets.sh, run first, here) and its id are
 # written. They are only text for Claude: nothing more leaves this computer, and the guard still adds and corrects them.
+#
+# SEAM-365 · The time the message starts waits with its id, so the turn-end hook can say how long Claude worked on it;
+# and usage.js (or usage.py) marks where Claude Code's log of this chat ends now, once per log, so its tokens are
+# counted from here on — never the history of a chat that was resumed or forked. Nothing more leaves this computer.
 
 token="${CLAUDE_PLUGIN_OPTION_SEAMTRAIL_TOKEN:-$SEAMTRAIL_TOKEN}"
 url="${CLAUDE_PLUGIN_OPTION_SEAMTRAIL_URL:-${SEAMTRAIL_URL:-https://mcp.seamtrail.com/mcp}}"
 input=$(cat)
 session=$(printf '%s' "$input" | grep -o '"session_id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 [ -n "$session" ] || exit 0
+log=$(printf '%s' "$input" | grep -o '"transcript_path"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
 here=$(dirname "$0")
 
 # SEAM-325: its person picked "No SeamTrail" for this chat: nothing of the message is kept or sent, and Claude hears
-# only that (off.sh).
+# only that (off.sh). Its token count stops too: turned back on, it starts again from then.
 if [ -n "$CLAUDE_PLUGIN_DATA" ] && [ -f "$CLAUDE_PLUGIN_DATA/off-$session" ]; then
-  rm -f "$CLAUDE_PLUGIN_DATA/turn-$session.json"
+  rm -f "$CLAUDE_PLUGIN_DATA/turn-$session.json" "$CLAUDE_PLUGIN_DATA/usage-$session.json" \
+    "$CLAUDE_PLUGIN_DATA/usage-$session.next"
   sh "$here/off.sh" "$session"
   exit 0
 fi
@@ -80,7 +86,18 @@ fi
 turn=""
 if [ -n "$id" ] && [ -n "$CLAUDE_PLUGIN_DATA" ] && mkdir -p "$CLAUDE_PLUGIN_DATA" 2>/dev/null; then
   find "$CLAUDE_PLUGIN_DATA" -name 'turn-*' -mtime +1 -exec rm -f {} + 2>/dev/null
+  find "$CLAUDE_PLUGIN_DATA" -name 'usage-*' -mtime +30 -exec rm -rf {} + 2>/dev/null
   turn="$CLAUDE_PLUGIN_DATA/turn-$session.json"
+  # The time the message starts, in seconds; none when this computer's clock cannot be read.
+  started=$(date +%s 2>/dev/null)
+  case "$started" in '' | *[!0-9]*) started="" ;; esac
+  # SEAM-365: counting this chat's tokens starts at the end of its log as it is now (once per log); later, this
+  # message's start ends the count of the message before it.
+  if [ -n "$log" ]; then
+    if [ -n "$js" ]; then node "$here/usage.js" init "$CLAUDE_PLUGIN_DATA" "$session" "$log" "$id" >/dev/null 2>&1
+    elif [ -n "$py" ]; then "$py" -I "$here/usage.py" init "$CLAUDE_PLUGIN_DATA" "$session" "$log" "$id" >/dev/null 2>&1
+    fi
+  fi
 fi
 
 # The cleaned body {chat, tickets, hint}, from node, else python3, with the message's id.
@@ -96,7 +113,9 @@ case "$body" in
 esac
 
 if [ -n "$body" ]; then
-  [ -n "$turn" ] && printf '%s\n' "$body" > "$turn" 2>/dev/null
+  if [ -n "$turn" ] && [ -n "$started" ]; then printf '{"startedAt":%s,%s\n' "$started" "${body#\{}" > "$turn" 2>/dev/null
+  elif [ -n "$turn" ]; then printf '%s\n' "$body" > "$turn" 2>/dev/null
+  fi
   tmp=$(mktemp 2>/dev/null) || exit 0
   code=$(printf '%s' "$body" | curl -s --max-time 4 -X POST "${url%/}/hook/message" \
     -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-binary @- \
@@ -115,7 +134,9 @@ prompt=$(printf '%s' "$input" | sed -n 's/.*"prompt"[[:space:]]*:[[:space:]]*"\(
 tickets=$(printf '%s' "$prompt" | grep -oE '(^|[^A-Z0-9])[A-Z][A-Z0-9]{1,9}-[0-9]{1,7}' \
   | sed 's/^[^A-Z]//' | sort -u | head -5 | paste -sd, -)
 # No cleaned words: the id alone waits for the guard (the turn-end hook cannot clean a reply either, so sends nothing).
-[ -n "$turn" ] && [ -z "$body" ] && printf '{"chat":"%s","messageId":"%s","tickets":"%s"}\n' "$session" "$id" "$tickets" > "$turn" 2>/dev/null
+began=""
+[ -n "$started" ] && began="\"startedAt\":$started,"
+[ -n "$turn" ] && [ -z "$body" ] && printf '{%s"chat":"%s","messageId":"%s","tickets":"%s"}\n' "$began" "$session" "$id" "$tickets" > "$turn" 2>/dev/null
 
 curl -s -f -G --max-time 4 "${url%/}/hook/message" \
   -H "Authorization: Bearer $token" \
