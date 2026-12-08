@@ -41,6 +41,12 @@
         "hooks": [
           {"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/picked.sh", "timeout": 5}
         ]
+      },
+      {
+        "matcher": "^(mcp__.*|Bash)$",
+        "hooks": [
+          {"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/made.sh", "timeout": 5}
+        ]
       }
     ],
     "Stop": [
