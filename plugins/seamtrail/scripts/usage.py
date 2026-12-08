@@ -5,7 +5,8 @@
 #   init  <dir> <chat> <log> <message id>           at each message (message.sh): counting starts from the log's end;
 #                                                   for a chat already counted, where this message begins (.next)
 #   count <dir> <chat> <log> <body file> <stopped>  at the turn's end (turn.sh, in the background): prints the body
-#                                                   with {usage, endedAgoSec} added
+#                                                   with {usage, endedAgoSec} added, and with the tokens how Claude
+#                                                   Code is paid for (billing, plan.py; SEAM-390)
 import json
 import math
 import os
@@ -211,6 +212,19 @@ def count(directory, chat, log, message_id):
             pass
 
 
+def billing_here():
+    # plan.py beside this file: turn.sh runs python with -I, so this folder is not on the import path.
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "seamtrail_plan", os.path.join(os.path.dirname(os.path.abspath(__file__)), "plan.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.billing()
+    except Exception:
+        return None
+
+
 def main():
     args = sys.argv[1:] + [""] * 6
     mode, directory, chat, log, fifth, stopped = args[:6]
@@ -242,6 +256,10 @@ def main():
             at = 0
         if math.isfinite(at) and at > 0:
             body["endedAgoSec"] = max(0, int(time.time() - at + 0.5))
+        # SEAM-390: on a plan, the tokens' cost at API prices is not what was paid.
+        billing = billing_here()
+        if billing:
+            body["billing"] = billing
     sys.stdout.write(json.dumps(body, separators=(",", ":"), ensure_ascii=False))
 
 

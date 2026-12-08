@@ -12,7 +12,8 @@
 //   count <dir> <chat> <log> <body file> <stopped> turn.sh, at the turn's end, in the background: waits until the logs
 //         have stopped growing (Claude Code writes them a moment after the turn ends; at most 8 seconds), adds up the
 //         replies written since the last count (up to where a later message began), and prints the turn's body with
-//         {usage: {models, calls, subagents}, endedAgoSec} added — the body as it was when nothing could be counted.
+//         {usage: {models, calls, subagents}, endedAgoSec} added — the body as it was when nothing could be counted —
+//         and, with the tokens, how Claude Code is paid for (billing: a plan or billed per token, plan.js; SEAM-390).
 //
 // Tokens are grouped by model, and apart where they are priced apart: "+fast" (fast mode), "+us" (the US-only region)
 // and "+long" (a prompt over 100,000 tokens). Where this chat's count stands is kept in usage-<chat>.json in the
@@ -226,6 +227,11 @@ async function main() {
     body.usage = usage;
     const stopped = Number(stoppedArg);
     if (Number.isFinite(stopped) && stopped > 0) body.endedAgoSec = Math.max(0, Math.round(Date.now() / 1000 - stopped));
+    // SEAM-390: on a plan, the tokens' cost at API prices is not what was paid.
+    try {
+      const billing = require(path.join(__dirname, "plan.js")).billing(process.env);
+      if (billing) body.billing = billing;
+    } catch (e) {}
   }
   process.stdout.write(JSON.stringify(body));
 }
