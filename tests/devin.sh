@@ -96,14 +96,17 @@ h = json.load(open(sys.argv[1]))
 def picked(event, tool, match):
     return [k["command"].split("/scripts/")[1] for e in h.get(event, []) if not e.get("matcher") or match(e["matcher"], tool)
             for k in e["hooks"]]
-want = {"remember": ['saved.sh"'], "resolve": ['saved.sh"'], "settle_question": ['saved.sh"'],
-        "widen_memory": ['saved.sh"'], "ask_seamtrail": ['saved.sh" change'], "undo_change": ['saved.sh" change'],
-        "set_chat_project": ['picked.sh"'], "search_memory": [], "project_context": []}
+# SEAM-410: made.sh runs after every step (it skips SeamTrail's own tools itself, so on these it notes nothing).
+want = {"remember": ['saved.sh"', 'made.sh"'], "resolve": ['saved.sh"', 'made.sh"'],
+        "settle_question": ['saved.sh"', 'made.sh"'], "widen_memory": ['saved.sh"', 'made.sh"'],
+        "ask_seamtrail": ['saved.sh" change', 'made.sh"'], "undo_change": ['saved.sh" change', 'made.sh"'],
+        "set_chat_project": ['picked.sh"', 'made.sh"'], "search_memory": ['made.sh"'], "project_context": ['made.sh"']}
 # Devin's docs say "a regex matched against tool_name": both a search and a whole-name match must pick the same hooks.
 for match in (re.search, re.fullmatch):
     for tool, w in want.items():
         got = picked("PostToolUse", "mcp__seamtrail__" + tool, match)
         assert got == w, (match.__name__, tool, got)
+    assert picked("PostToolUse", "mcp__figma__create_new_file", match) == ['made.sh"']
     assert picked("PreToolUse", "mcp__seamtrail__search_memory", match) == ['guard.sh"']
     assert picked("PreToolUse", "exec", match) == []
 print("ok   PostToolUse: the saved marker, the change rule and the picked project each on their own tools; guard on MCP tools only")

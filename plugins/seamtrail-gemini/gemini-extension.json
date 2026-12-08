@@ -1,6 +1,6 @@
 {
   "name": "seamtrail",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "SeamTrail, your team's shared memory, in Gemini CLI: each chat asks once which SeamTrail project it is for, then gets that project's context and, at every message, what is new on its work — from ticket numbers and the agent's short summary, never the conversation — and is reminded with the next message to save what was decided.",
   "mcpServers": {
     "seamtrail": {

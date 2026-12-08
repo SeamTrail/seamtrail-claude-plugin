@@ -85,13 +85,13 @@ echo "· files"
 json_ok "$P/kiro/hooks/seamtrail.json" && ok "hooks/seamtrail.json is valid JSON" || no "hooks/seamtrail.json is not valid JSON"
 json_ok "$P/kiro/settings/mcp.json" && ok "settings/mcp.json is valid JSON" || no "settings/mcp.json is not valid JSON"
 if [ "$JSON" = python3 ]; then
-  python3 - "$P" <<'EOF' && ok "hook file: v1, six command hooks on Kiro's triggers, each script there" || no "hook file"
+  python3 - "$P" <<'EOF' && ok "hook file: v1, seven command hooks on Kiro's triggers (SEAM-410: made.sh after every step), each script there" || no "hook file"
 import json, os, sys
 p = sys.argv[1]
 h = json.load(open(os.path.join(p, "kiro/hooks/seamtrail.json")))
 assert h["version"] == "v1", h["version"]
 trig = [x["trigger"] for x in h["hooks"]]
-assert trig == ["SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUse", "PostToolUse", "Stop"], trig
+assert trig == ["SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUse", "PostToolUse", "PostToolUse", "Stop"], trig
 for x in h["hooks"]:
     a = x["action"]
     assert a["type"] == "command" and a["command"].startswith("sh .kiro/seamtrail/"), a

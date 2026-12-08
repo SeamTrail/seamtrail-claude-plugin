@@ -26,7 +26,7 @@
     },
     "vscode": {
       "name": "VS Code",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "update": [
         "Chat: Update Plugins"
       ],
@@ -37,7 +37,7 @@
     },
     "codex": {
       "name": "Codex",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "update": [
         "codex plugin marketplace upgrade seamtrail"
       ],
@@ -48,7 +48,7 @@
     },
     "gemini": {
       "name": "Gemini CLI",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "update": [
         "git -C path/to/seamtrail-claude-plugin pull",
         "gemini extensions update seamtrail"
@@ -60,7 +60,7 @@
     },
     "devin": {
       "name": "Devin",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "update": [
         "devin plugins update seamtrail"
       ],
@@ -71,7 +71,7 @@
     },
     "kiro": {
       "name": "Kiro",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "update": [
         "curl -fsSL https://raw.githubusercontent.com/sharbuz2024/seamtrail-claude-plugin/main/plugins/seamtrail-kiro/install.sh | sh"
       ],

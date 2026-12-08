@@ -36,7 +36,7 @@ branch=$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null)
 tmp=$(mktemp -d 2>/dev/null) || exit 0
 # SEAM-273: this kit's version (Kiro has no plugin manifest), so SeamTrail can tell this chat when a newer one
 # is out. Keep it equal to updates.json's kiro version (tests/updates.sh checks).
-version="0.1.0"
+version="0.1.1"
 if curl -s -f -G --max-time 10 "${url%/}/hook/start" \
   -H "Authorization: Bearer $token" \
   --data-urlencode "remote=$remote" \

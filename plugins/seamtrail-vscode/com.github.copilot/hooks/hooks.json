@@ -9,6 +9,9 @@
     ],
     "preToolUse": [
       {"type": "command", "bash": "sh \"${PLUGIN_ROOT}\"/com.github.copilot/scripts/guard.sh || true", "powershell": "exit 0", "timeoutSec": 5}
+    ],
+    "postToolUse": [
+      {"type": "command", "bash": "sh \"${PLUGIN_ROOT}\"/com.github.copilot/scripts/made.sh || true", "powershell": "exit 0", "timeoutSec": 5}
     ]
   }
 }

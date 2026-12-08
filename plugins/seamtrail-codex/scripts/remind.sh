@@ -11,6 +11,25 @@
 data="$1"
 session="$2"
 [ -n "$data" ] && [ -n "$session" ] || exit 0
+
+# SEAM-410 (founder 2026-12-08: "yes build step 2"): what the last answer made with a link (made.sh noted it after each
+# step) — the agent asks its person once whether to keep it in the chat's SeamTrail project. Each link once; only in a
+# chat with a project; never in a chat with SeamTrail off.
+if [ -s "$data/made-new-$session" ]; then
+  mproject=$(sed -n '1p' "$data/project-$session" 2>/dev/null)
+  mname=$(sed -n '2p' "$data/project-$session" 2>/dev/null)
+  case "$mproject" in
+    "" | ask | *[!0-9a-fA-F-]*) ;;
+    *)
+      if [ ! -f "$data/off-$session" ]; then
+        mlinks=$(head -3 "$data/made-new-$session" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')
+        case "$mname" in *[!A-Za-z0-9\ _.,:\(\)-]* | "") mwhere="this chat's SeamTrail project" ;; *) mwhere="the SeamTrail project \"$mname\"" ;; esac
+        printf '%s\n' "SeamTrail: in your last answer you made something with a link: $mlinks. Ask your person once whether to keep it in $mwhere; on yes, call keep_links_and_choices with it, together with the choices you made by yourself that nobody asked for. If they say no, never ask about it again."
+      fi
+      ;;
+  esac
+  rm -f "$data/made-new-$session"
+fi
 find "$data" -name 'remind-*' -mtime +1 -exec rm -f {} + 2>/dev/null
 [ -f "$data/remind-$session" ] || exit 0
 rm -f "$data/remind-$session"

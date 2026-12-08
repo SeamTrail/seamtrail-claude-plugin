@@ -41,6 +41,12 @@
         "hooks": [
           {"name": "seamtrail-picked", "type": "command", "command": "sh \"${extensionPath}/scripts/picked.sh\"", "timeout": 5000}
         ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {"name": "seamtrail-made", "type": "command", "command": "sh \"${extensionPath}/scripts/made.sh\"", "timeout": 5000}
+        ]
       }
     ],
     "AfterAgent": [

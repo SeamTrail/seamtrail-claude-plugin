@@ -48,6 +48,12 @@
         "hooks": [
           {"type": "command", "command": "sh \"${PLUGIN_ROOT}/scripts/picked.sh\"", "timeout": 5}
         ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {"type": "command", "command": "sh \"${PLUGIN_ROOT}/scripts/made.sh\"", "timeout": 5}
+        ]
       }
     ],
     "Stop": [

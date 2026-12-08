@@ -40,6 +40,14 @@
       "timeout": 5
     },
     {
+      "name": "SeamTrail: something made",
+      "description": "Notes on this computer the links a step made (a design, a document, a page, a pull request), so the agent asks once with the next message whether to keep them in the chat's SeamTrail project. Nothing leaves the computer.",
+      "trigger": "PostToolUse",
+      "matcher": ".*",
+      "action": { "type": "command", "command": "sh .kiro/seamtrail/made.sh" },
+      "timeout": 5
+    },
+    {
       "name": "SeamTrail: turn end",
       "description": "When nothing was saved to SeamTrail this turn, notes it on this computer, so the agent is reminded once with the next message. It never stops the agent.",
       "trigger": "Stop",

@@ -11,7 +11,7 @@
       "name": "seamtrail",
       "source": "./plugins/seamtrail-vscode",
       "description": "SeamTrail in VS Code (GitHub Copilot agent): your project's shared memory at chat start.",
-      "version": "0.1.0"
+      "version": "0.1.1"
     }
   ]
 }

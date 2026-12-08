@@ -144,8 +144,10 @@ assert not os.path.exists(os.path.join(p, ".mcp.json")) and not os.path.exists(o
 h = json.load(open(os.path.join(p, "com.github.copilot", "hooks", "hooks.json")))
 assert h["version"] == 1 and set(h) == {"version", "hooks"}
 # The camelCase names VS Code's plugin parser and the Copilot harness both take.
-assert set(h["hooks"]) == {"sessionStart", "userPromptSubmitted", "preToolUse"}, set(h["hooks"])
-want = {"sessionStart": ["start.sh"], "userPromptSubmitted": ["tickets.sh person"], "preToolUse": ["guard.sh"]}
+# SEAM-410: postToolUse runs made.sh, which tells the agent about a link a step made (VS Code drops what
+# userPromptSubmitted prints, so the reminder goes right after the step).
+assert set(h["hooks"]) == {"sessionStart", "userPromptSubmitted", "preToolUse", "postToolUse"}, set(h["hooks"])
+want = {"sessionStart": ["start.sh"], "userPromptSubmitted": ["tickets.sh person"], "preToolUse": ["guard.sh"], "postToolUse": ["made.sh"]}
 for event, entries in h["hooks"].items():
     got = []
     for e in entries:
