@@ -14,6 +14,20 @@
 //         replies written since the last count (up to where a later message began), and prints the turn's body with
 //         {usage: {models, calls, subagents}, endedAgoSec} added — the body as it was when nothing could be counted —
 //         and, with the tokens, how Claude Code is paid for (billing: a plan or billed per token, plan.js; SEAM-390).
+//   close <dir> <chat> <log> <turn file> <next id> SEAM-391 · message.sh, when a message begins and the one before it
+//         never got its end — the person sent this one while Claude was still answering, or the answer was stopped
+//         (Esc) or failed, and Claude Code runs no turn-end hook then: counts the earlier message's replies up to where
+//         this one began, at once (they are written), and prints the earlier message's end {chat, messageId, asked,
+//         tickets, agentSec, endedAgoSec, usage, billing} — asked is message.sh's cut, the same turn.sh sends; its time runs from its start to the last thing Claude Code wrote for it (a reply,
+//         a tool's result, the stop, an error). Counted only when this message's start was marked (<next id>): else
+//         where the earlier one ended is not known, and its end goes without tokens.
+//   fill  <dir> <log> <gaps file>                  SEAM-391 · start.sh, now and then, in the background: SeamTrail's
+//         list of this person's chats with messages that never got their numbers ({chats: [{chat, messages}]}). For
+//         each such chat whose log is on this computer and is not being written now, counts every message in it again
+//         from Claude Code's own log — each reply with the message it was written for, by where that message began in
+//         the log; a helper agent's reply by when it was written — and prints one line per chat: {chat, turns:
+//         [{messageId, usage, agentSec}]}. SeamTrail fills the gaps and gives tokens counted with a later message back
+//         to their own. Still numbers only.
 //
 // Tokens are grouped by model, and apart where they are priced apart: "+fast" (fast mode), "+us" (the US-only region)
 // and "+long" (a prompt over 100,000 tokens). Where this chat's count stands is kept in usage-<chat>.json in the
@@ -24,6 +38,7 @@ const fs = require("fs");
 const path = require("path");
 
 const SETTLE_MS = 1000, MAX_WAIT_MS = 8000, POLL_MS = 250, LONG = 100000, RECENT = 200, LOCK_MS = 10000;
+const CLOSE_LOCK_MS = 2000, BUSY_MS = 15 * 60 * 1000, TAIL = 50;
 const CHAT = /^[A-Za-z0-9_-]{8,100}$/;
 const MODEL = /^[a-z0-9][a-z0-9._-]{1,80}$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,6 +107,9 @@ function add(models, seen, counted, line) {
   } catch (e) {
     return false;
   }
+  return addReply(models, seen, counted, d);
+}
+function addReply(models, seen, counted, d) {
   const m = d && d.type === "assistant" ? d.message : null;
   const u = m && m.usage;
   if (!u || typeof u !== "object") return false;
@@ -119,6 +137,40 @@ function add(models, seen, counted, line) {
   return true;
 }
 
+// SEAM-391 · The last thing Claude Code wrote while working on a message — a reply, a tool's result, the person's stop
+// (Esc) or an error — and when: where that message's work ended. Never the person's own message, nor a note Claude Code
+// adds (the next message's own lines come after its start, so they are never read here).
+const ACTIVE = /"type"\s*:\s*"(assistant|user|system)"/;
+function activeAt(line) {
+  if (!ACTIVE.test(line)) return null;
+  let d;
+  try {
+    d = JSON.parse(line);
+  } catch (e) {
+    return null;
+  }
+  const at = d && typeof d.timestamp === "string" ? Date.parse(d.timestamp) : NaN;
+  if (!Number.isFinite(at)) return null;
+  if (d.type === "assistant") return at;
+  if (d.type === "system") return d.subtype === "api_error" ? at : null;
+  const c = d.type === "user" && d.message ? d.message.content : null;
+  if (typeof c === "string") return c.startsWith("[Request interrupted") ? at : null;
+  if (!Array.isArray(c)) return null;
+  for (const b of c) {
+    if (b && b.type === "tool_result") return at;
+    if (b && b.type === "text" && typeof b.text === "string" && b.text.startsWith("[Request interrupted")) return at;
+  }
+  return null;
+}
+// The last of those among these lines (read from the end: only the last one is wanted).
+function lastActive(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const at = activeAt(lines[i]);
+    if (at !== null) return at;
+  }
+  return null;
+}
+
 // Until every log has stopped growing for a second, or 8 seconds have gone.
 async function settle(log) {
   const mark = () =>
@@ -136,8 +188,8 @@ async function settle(log) {
 }
 
 // One count at a time per chat; a lock left by a count that died is taken over after 30 seconds.
-async function locked(lock, fn) {
-  const end = Date.now() + LOCK_MS;
+async function locked(lock, fn, waitMs = LOCK_MS) {
+  const end = Date.now() + waitMs;
   for (;;) {
     try {
       fs.mkdirSync(lock);
@@ -169,20 +221,29 @@ function nextOf(file) {
   }
 }
 
-async function count(dir, chat, log, messageId) {
+// SEAM-391: `closing` is the id of the message that began after this one, when this one is counted at its start
+// (close): its replies end where that message began, already written, so there is no waiting.
+async function count(dir, chat, log, messageId, closing) {
   const file = path.join(dir, `usage-${chat}.json`);
   return locked(file + ".lock", async () => {
     const s = load(file);
     // No start seen for this log (the plugin updated mid-chat, or its state was lost): counting starts from here.
     if (!s || s.log !== log) {
-      save(file, fresh(log));
+      if (!closing) save(file, fresh(log));
       return null;
     }
-    await settle(log);
-    // The next message began while this one was being counted: its replies wait for its own count.
+    // The next message began while this one was being counted: its replies wait for its own count. Read once the log
+    // has settled, since a message queued meanwhile marks its start then. SEAM-391: counted at the next message's
+    // start (closing), up to where it began — already written, so no wait.
+    if (!closing) await settle(log);
     const nextFile = path.join(dir, `usage-${chat}.next`);
     const next = nextOf(nextFile);
-    const upTo = next && next.log === log && next.messageId !== messageId && next.size > s.pos ? next.size : undefined;
+    if (closing && (!next || next.messageId !== closing || next.log !== log || next.size < s.pos)) return null;
+    const upTo = closing
+      ? next.size
+      : next && next.log === log && next.messageId !== messageId && next.size > s.pos
+        ? next.size
+        : undefined;
     if (next && next.messageId === messageId) {
       try {
         fs.unlinkSync(nextFile);
@@ -202,12 +263,141 @@ async function count(dir, chat, log, messageId) {
     }
     save(file, { log, pos: main.end, helpers, recent: [...seen].slice(-RECENT) });
     const calls = Object.values(models).reduce((a, b) => a + b.calls, 0);
-    return { models, calls, subagents: busy };
+    return { models, calls, subagents: busy, lastAt: closing ? lastActive(main.lines) : null };
+  }, closing ? CLOSE_LOCK_MS : LOCK_MS);
+}
+
+// SEAM-391 · How Claude Code is paid for, as plan.js finds it now (SEAM-390).
+function billingHere() {
+  try {
+    return require(path.join(__dirname, "plan.js")).billing(process.env) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// SEAM-391 · A message's id, from Claude Code's line for message.sh's output at that message ("SeamTrail fields for
+// this message: … "messageId":"…"") — the first time it shows, so the message's start; null for any other line.
+const MESSAGE_ID = /"messageId"\s*:\s*"([A-Za-z0-9_-]{8,100})"/;
+function startOf(line) {
+  if (!line.includes("UserPromptSubmit") || !line.includes("messageId")) return null;
+  let d;
+  try {
+    d = JSON.parse(line);
+  } catch (e) {
+    return null;
+  }
+  const a = d && d.type === "attachment" ? d.attachment : null;
+  if (!a || a.type !== "hook_success" || a.hookEvent !== "UserPromptSubmit") return null;
+  const text = [a.stdout, a.content].filter((v) => typeof v === "string").join("\n");
+  const m = MESSAGE_ID.exec(text);
+  const at = typeof d.timestamp === "string" ? Date.parse(d.timestamp) : NaN;
+  return m && Number.isFinite(at) ? { id: m[1], at } : null;
+}
+
+async function eachLine(file, fn) {
+  const readline = require("readline");
+  const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
+  for await (const line of rl) fn(line);
+}
+
+// SEAM-391 · Every message of one chat counted again from its log: [{messageId, usage, agentSec}], in the log's order.
+async function recount(log) {
+  const list = [], byId = new Map(), seen = new Set();
+  let cur = null;
+  await eachLine(log, (line) => {
+    const start = startOf(line);
+    if (start && !byId.has(start.id)) {
+      cur = { id: start.id, at: start.at, models: {}, helpers: new Set(), tail: [] };
+      byId.set(start.id, cur);
+      list.push(cur);
+      return;
+    }
+    if (!cur) return; // before SeamTrail's first message in this chat: never counted
+    add(cur.models, seen, [], line);
+    // Only the last lines that may say Claude worked are kept, and read at the end (lastActive).
+    if (ACTIVE.test(line)) {
+      cur.tail.push(line);
+      if (cur.tail.length > TAIL) cur.tail.shift();
+    }
   });
+  // A helper agent's reply goes to the message being worked on when it was written.
+  for (const n of helperLogs(log)) {
+    await eachLine(path.join(helperDir(log), n), (line) => {
+      if (!line.includes('"usage"')) return;
+      let d;
+      try {
+        d = JSON.parse(line);
+      } catch (e) {
+        return;
+      }
+      const at = d && typeof d.timestamp === "string" ? Date.parse(d.timestamp) : NaN;
+      if (!Number.isFinite(at)) return;
+      let k = list.length - 1;
+      while (k >= 0 && list[k].at > at) k--;
+      if (k < 0) return;
+      if (addReply(list[k].models, seen, [], d)) list[k].helpers.add(n);
+    });
+  }
+  return list.map((m) => {
+    const last = lastActive(m.tail);
+    return {
+      messageId: m.id,
+      usage: {
+        models: m.models,
+        calls: Object.values(m.models).reduce((a, b) => a + b.calls, 0),
+        subagents: m.helpers.size,
+      },
+      agentSec: last !== null && last > m.at ? Math.round((last - m.at) / 1000) : 0,
+    };
+  });
+}
+
+// SEAM-391 · Where a chat's log is: beside this chat's, else in another folder of Claude Code's projects.
+function logOf(log, chat) {
+  const here = path.join(path.dirname(log), `${chat}.jsonl`);
+  if (sizeOf(here) >= 0) return here;
+  const root = path.dirname(path.dirname(log));
+  try {
+    for (const d of fs.readdirSync(root)) {
+      const f = path.join(root, d, `${chat}.jsonl`);
+      if (sizeOf(f) >= 0) return f;
+    }
+  } catch (e) {}
+  return null;
+}
+
+async function fill(log, gapsFile) {
+  let gaps;
+  try {
+    gaps = JSON.parse(fs.readFileSync(gapsFile, "utf8"));
+  } catch (e) {
+    return;
+  }
+  const chats = gaps && Array.isArray(gaps.chats) ? gaps.chats : [];
+  for (const c of chats.slice(0, 50)) {
+    const chat = c && typeof c.chat === "string" ? c.chat : "";
+    if (!CHAT.test(chat)) continue;
+    const file = logOf(log, chat);
+    if (!file) continue;
+    try {
+      // Still being written (a chat working now): its own ends count it; filled another time.
+      if (Date.now() - fs.statSync(file).mtimeMs < BUSY_MS) continue;
+    } catch (e) {
+      continue;
+    }
+    const turns = await recount(file);
+    if (turns.length > 0) process.stdout.write(JSON.stringify({ chat, turns }) + "\n");
+  }
 }
 
 async function main() {
   const [mode, dir, chat, log, fifth, stoppedArg] = process.argv.slice(2);
+  if (mode === "fill") {
+    // fill <dir> <log> <gaps file>: here the third word is the log, the fourth the gaps.
+    if (dir && path.isAbsolute(chat || "") && /\.jsonl$/.test(chat) && log) await fill(chat, log);
+    return;
+  }
   const ok = dir && CHAT.test(chat || "") && path.isAbsolute(log || "") && /\.jsonl$/.test(log);
   if (mode === "init") {
     if (!ok) return;
@@ -219,19 +409,46 @@ async function main() {
       save(path.join(dir, `usage-${chat}.next`), { messageId: fifth, log, size: Math.max(0, sizeOf(log)) });
     return;
   }
+  if (mode === "close") {
+    if (!ok || !fifth || !CHAT.test(stoppedArg || "")) return;
+    let t;
+    try {
+      t = JSON.parse(fs.readFileSync(fifth, "utf8"));
+    } catch (e) {
+      return;
+    }
+    const id = t && typeof t.messageId === "string" ? t.messageId : "";
+    if (!CHAT.test(id) || id === stoppedArg) return;
+    const usage = await count(dir, chat, log, id, stoppedArg);
+    // Where it began in the log is not known (no mark): nothing is said, and it waits for the fill.
+    if (!usage) return;
+    const now = Date.now();
+    const began = Number.isFinite(t.startedAt) && t.startedAt > 0 ? t.startedAt * 1000 : null;
+    // Nothing written for it: it ended where it began.
+    const ended = usage.lastAt !== null ? Math.min(now, usage.lastAt) : began !== null ? Math.min(now, began) : now;
+    const body = { chat, messageId: id };
+    // What was asked (message.sh's cut, the same turn.sh sends) and its tickets, so the message keeps its row.
+    if (typeof t.hint === "string" && t.hint) body.asked = t.hint;
+    if (typeof t.tickets === "string" && t.tickets) body.tickets = t.tickets;
+    if (began !== null) body.agentSec = Math.max(0, Math.round((ended - began) / 1000));
+    body.endedAgoSec = Math.max(0, Math.round((now - ended) / 1000));
+    body.usage = { models: usage.models, calls: usage.calls, subagents: usage.subagents };
+    const billing = billingHere();
+    if (billing) body.billing = billing;
+    process.stdout.write(JSON.stringify(body));
+    return;
+  }
   const bodyFile = fifth;
   if (mode !== "count" || !bodyFile) return;
   const body = JSON.parse(fs.readFileSync(bodyFile, "utf8"));
   const usage = ok ? await count(dir, chat, log, typeof body.messageId === "string" ? body.messageId : "") : null;
   if (usage) {
-    body.usage = usage;
+    body.usage = { models: usage.models, calls: usage.calls, subagents: usage.subagents };
     const stopped = Number(stoppedArg);
     if (Number.isFinite(stopped) && stopped > 0) body.endedAgoSec = Math.max(0, Math.round(Date.now() / 1000 - stopped));
     // SEAM-390: on a plan, the tokens' cost at API prices is not what was paid.
-    try {
-      const billing = require(path.join(__dirname, "plan.js")).billing(process.env);
-      if (billing) body.billing = billing;
-    } catch (e) {}
+    const billing = billingHere();
+    if (billing) body.billing = billing;
   }
   process.stdout.write(JSON.stringify(body));
 }

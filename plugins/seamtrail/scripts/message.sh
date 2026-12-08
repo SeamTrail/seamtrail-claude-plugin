@@ -28,6 +28,13 @@
 # SEAM-365 · The time the message starts waits with its id, so the turn-end hook can say how long Claude worked on it;
 # and usage.js (or usage.py) marks where Claude Code's log of this chat ends now, once per log, so its tokens are
 # counted from here on — never the history of a chat that was resumed or forked. Nothing more leaves this computer.
+#
+# SEAM-391 (founder 2026-12-08: "time and tokens and its costing should be exact without any guessing") · Claude Code
+# runs no turn-end hook for a message sent while Claude was still answering, nor for an answer stopped (Esc) or failed:
+# such a message never got its end, its tokens were counted with the next message and its time was lost. So when a
+# message begins and the one before it never got its end, that end goes now, in the background: what turn.sh would
+# have sent (its id, the cut of what was asked, its tickets), with its tokens up to where this message began and its
+# time up to the last thing Claude Code wrote for it (usage.js close).
 
 token="${CLAUDE_PLUGIN_OPTION_SEAMTRAIL_TOKEN:-$SEAMTRAIL_TOKEN}"
 url="${CLAUDE_PLUGIN_OPTION_SEAMTRAIL_URL:-${SEAMTRAIL_URL:-https://mcp.seamtrail.com/mcp}}"
@@ -96,6 +103,28 @@ if [ -n "$id" ] && [ -n "$CLAUDE_PLUGIN_DATA" ] && mkdir -p "$CLAUDE_PLUGIN_DATA
   if [ -n "$log" ]; then
     if [ -n "$js" ]; then node "$here/usage.js" init "$CLAUDE_PLUGIN_DATA" "$session" "$log" "$id" >/dev/null 2>&1
     elif [ -n "$py" ]; then "$py" -I "$here/usage.py" init "$CLAUDE_PLUGIN_DATA" "$session" "$log" "$id" >/dev/null 2>&1
+    fi
+  fi
+  # SEAM-391: the message before this one never got its end (its id is still waiting, and was never sent): it goes
+  # now, from a copy (the waiting id is this message's from here on), marked sent first so it goes once.
+  prev=""
+  [ -s "$turn" ] && prev=$(grep -o '"messageId"[[:space:]]*:[[:space:]]*"[^"]*"' "$turn" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+  sent="$CLAUDE_PLUGIN_DATA/turn-$session.sent"
+  if [ -n "$log" ] && [ -n "$prev" ] && [ "$prev" != "$id" ] && [ "$(cat "$sent" 2>/dev/null)" != "$prev" ] \
+    && { [ -n "$js" ] || [ -n "$py" ]; } && was=$(mktemp 2>/dev/null); then
+    if cp "$turn" "$was" 2>/dev/null && printf '%s' "$prev" > "$sent" 2>/dev/null; then
+      (
+        if [ -n "$js" ]; then ended=$(node "$here/usage.js" close "$CLAUDE_PLUGIN_DATA" "$session" "$log" "$was" "$id" 2>/dev/null)
+        else ended=$("$py" -I "$here/usage.py" close "$CLAUDE_PLUGIN_DATA" "$session" "$log" "$was" "$id" 2>/dev/null)
+        fi
+        rm -f "$was"
+        case "$ended" in
+          "{"*) printf '%s' "$ended" | curl -s --max-time 5 -X POST "${url%/}/hook/turn" \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-binary @- -o /dev/null 2>/dev/null ;;
+        esac
+      ) >/dev/null 2>&1 </dev/null &
+    else
+      rm -f "$was"
     fi
   fi
 fi

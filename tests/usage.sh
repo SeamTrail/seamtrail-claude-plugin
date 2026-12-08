@@ -3,13 +3,15 @@
 # token of coding agent it is using"): message.sh marks where Claude Code's log of the chat ends, turn.sh counts the
 # replies written since — numbers only, each reply once, its helper agents' too — and sends them with the end of the
 # message, with how long Claude worked. Needs node or python3. No network: curl is a stand-in that logs what it was given.
+# SEAM-391 · a message that got no turn end (sent while Claude was still answering, stopped, failed) gets it when the
+# next message begins; and at a chat's start, now and then, the chats SeamTrail lists are counted again from their logs.
 here=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 S="$here/plugins/seamtrail/scripts"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export S T
 python3 -I - <<'PY'
-import json, os, subprocess, threading, time
+import datetime, json, os, subprocess, threading, time
 S, T = os.environ["S"], os.environ["T"]
 fail = 0
 def check(label, cond, info=""):
@@ -25,26 +27,35 @@ BIN = f"{T}/bin"
 os.makedirs(BIN)
 with open(f"{BIN}/curl", "w") as f:
     f.write(r'''#!/bin/sh
-{ printf 'ARGS:'; for a in "$@"; do printf ' %s' "$a"; done; printf '\n'; } >> "$CURL_LOG"
+# One write to the log per call, so calls made at the same moment (one in the background) never mix there.
+rec=$(mktemp)
+{ printf 'ARGS:'; for a in "$@"; do printf ' %s' "$a"; done; printf '\n'; } >> "$rec"
 prev=""; out=""; code=""
 for a in "$@"; do
   if [ "$prev" = "--data-binary" ]; then
-    printf 'BODY:' >> "$CURL_LOG"
-    if [ "$a" = "@-" ]; then cat >> "$CURL_LOG"; else cat "${a#@}" >> "$CURL_LOG"; fi
-    printf '\n' >> "$CURL_LOG"
+    printf 'BODY:' >> "$rec"
+    if [ "$a" = "@-" ]; then cat >> "$rec"; else cat "${a#@}" >> "$rec"; fi
+    printf '\n' >> "$rec"
   fi
   [ "$prev" = "-o" ] && out="$a"
   [ "$prev" = "-w" ] && code=1
   prev="$a"
 done
-[ -n "$out" ] && [ "$out" != /dev/null ] && printf '' > "$out"
+cat "$rec" >> "$CURL_LOG"
+rm -f "$rec"
+if [ -n "$out" ] && [ "$out" != /dev/null ]; then
+  case "$*" in
+    *"/hook/turns/gaps"*) cat "$GAPS" > "$out" 2>/dev/null || printf '' > "$out" ;;
+    *) printf '' > "$out" ;;
+  esac
+fi
 [ -n "$code" ] && printf '200'
 exit 0
 ''')
 os.chmod(f"{BIN}/curl", 0o755)
 
 BASICS = ["sh", "cat", "grep", "sed", "head", "dirname", "uname", "xcode-select", "printf", "mktemp", "rm", "tr",
-          "find", "mkdir", "sort", "paste", "sleep", "uuidgen", "date"]
+          "find", "mkdir", "sort", "paste", "sleep", "uuidgen", "date", "cp", "nice"]
 def path_with(*tools):
     d = os.path.join(T, "path-" + "-".join(tools or ("none",)))
     if not os.path.isdir(d):
@@ -56,15 +67,16 @@ def path_with(*tools):
         os.symlink(f"{BIN}/curl", os.path.join(d, "curl"))
     return d
 
-DATA, LOG = f"{T}/data", f"{T}/curl.log"
+DATA, LOG, GAPS = f"{T}/data", f"{T}/curl.log", f"{T}/gaps.json"
 def run(script, payload, path):
-    env = {"PATH": path, "HOME": T, "TMPDIR": T, "CLAUDE_PLUGIN_DATA": DATA, "CURL_LOG": LOG, "SEAMTRAIL_TOKEN": "tok-1"}
+    env = {"PATH": path, "HOME": T, "TMPDIR": T, "CLAUDE_PLUGIN_DATA": DATA, "CURL_LOG": LOG, "SEAMTRAIL_TOKEN": "tok-1",
+           "GAPS": GAPS}
     t0 = time.time()
     subprocess.run(["sh", f"{S}/{script}"], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=30)
     return time.time() - t0
 def reset():
     open(LOG, "w").close()
-def turns():
+def turns(door="/hook/turn "):
     out, cur = [], None
     try:
         lines = open(LOG).read().splitlines()
@@ -72,7 +84,7 @@ def turns():
         return []
     for line in lines:
         if line.startswith("ARGS:"):
-            cur = "/hook/turn" in line
+            cur = door in line
         elif line.startswith("BODY:") and cur:
             try:
                 out.append(json.loads(line[5:]))
@@ -87,6 +99,18 @@ def wait_turn(secs=15):
             return got[0]
         time.sleep(0.1)
     return None
+
+def wait_fill(secs=15):
+    end = time.time() + secs
+    while time.time() < end:
+        got = turns("/hook/turns/fill ")
+        if got:
+            time.sleep(0.5)
+            return turns("/hook/turns/fill ")
+        time.sleep(0.1)
+    return []
+def iso(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 SECRET = "gh" + "p_abcdefghijklmnopqrstuvwxyz0123456789"  # two pieces: no token-shaped string in this file
 def reply(rid, model, i=0, o=0, cr=0, cw=0, cw1h=0, speed="standard", geo="global", web=0):
@@ -115,7 +139,7 @@ def zero(**kw):
 
 tools = [t for t in ("node", "python3") if which(t)]
 check("at least one of node and python3 runs here", len(tools) >= 1)
-first = {}
+first, refilled = {}, {}
 for name in tools:
     path, chat = path_with(name), f"chat-usage-{name}-01"
     log = f"{T}/projects/p/{chat}.jsonl"
@@ -233,8 +257,112 @@ for name in tools:
     check(f"with {name}: no log named — the end goes as before, with no tokens", b.get("chat") == chat2 and "usage" not in b
           and "endedAgoSec" not in b, json.dumps(b))
 
+    # SEAM-391 · A message stopped (Esc) — or sent while Claude was still answering, or failed — gets no turn end. Its end
+    # goes when the next message begins: what was asked, its tokens up to there, its time up to the last thing written.
+    chat3 = f"chat-close-{name}-01"
+    log3 = f"{T}/projects/p/{chat3}.jsonl"
+    write(log3, reply("r-c-old", "claude-opus-5-5", i=500, o=500))
+    run("message.sh", {"session_id": chat3, "transcript_path": log3, "prompt": "fix PAY-7"}, path)
+    a = json.load(open(f"{DATA}/turn-{chat3}.json"))
+    now = time.time()
+    a["startedAt"] = int(now) - 100
+    json.dump(a, open(f"{DATA}/turn-{chat3}.json", "w"))
+    write(log3, dict(reply("r-c1", "claude-opus-5-5", i=20, o=30), timestamp=iso(now - 70)),
+          dict(reply("r-c2", "claude-opus-5-5", i=1, o=2), timestamp=iso(now - 60)),
+          {"type": "user", "message": {"content": "[Request interrupted by user]"}, "timestamp": iso(now - 40)})
+    reset()
+    took = run("message.sh", {"session_id": chat3, "transcript_path": log3, "prompt": "go on please"}, path)
+    check(f"message.sh with {name}: returns at once; the earlier message's end goes in the background", took < 1.5,
+          f"{took:.2f}s")
+    b = wait_turn() or {}
+    check(f"message.sh with {name}: a stopped message's end goes when the next begins — its id, what was asked, its tickets",
+          b.get("chat") == chat3 and b.get("messageId") == a["messageId"] and b.get("asked") == "fix PAY-7"
+          and b.get("tickets") == "PAY-7", json.dumps(b))
+    check(f"message.sh with {name}: ... with its tokens up to where the next began",
+          (b.get("usage") or {}).get("models") == {"claude-opus-5-5": zero(**{"in": 21, "out": 32, "calls": 2})}
+          and (b.get("usage") or {}).get("calls") == 2, json.dumps(b.get("usage")))
+    check(f"message.sh with {name}: ... and its time up to the last thing written for it (the stop)",
+          59 <= b.get("agentSec", -1) <= 61 and 39 <= b.get("endedAgoSec", -1) <= 45,
+          json.dumps({k: b.get(k) for k in ("agentSec", "endedAgoSec")}))
+    check(f"message.sh with {name}: no words from the log leave", SECRET not in open(LOG).read(), open(LOG).read()[:300])
+    later = turn_id(chat3)
+    write(log3, reply("r-c3", "claude-opus-5-5", i=4, o=4))
+    reset()
+    run("turn.sh", {"session_id": chat3, "transcript_path": log3, "hook_event_name": "Stop", "last_assistant_message": "Done."}, path)
+    b = wait_turn() or {}
+    check(f"turn.sh with {name}: the next message's end has only its own tokens",
+          b.get("messageId") == later and (b.get("usage") or {}).get("models") == {"claude-opus-5-5": zero(**{"in": 4, "out": 4, "calls": 1})},
+          json.dumps(b))
+    reset()
+    run("message.sh", {"session_id": chat3, "transcript_path": log3, "prompt": "thanks"}, path)
+    time.sleep(1.5)
+    check(f"message.sh with {name}: a message that got its end is not sent again", turns() == [], open(LOG).read()[:300])
+
+    # SEAM-391 · At a chat's start, at most every six hours: the chats SeamTrail lists are counted again from their logs,
+    # each message apart (where it began in the log), a helper agent's reply with the message it was written in, never
+    # the history before SeamTrail's first message — numbers only. A chat whose log is not here, or is being written
+    # now, is left as it is.
+    chat4 = f"chat-fill-{name}-01"
+    log4 = f"{T}/projects/q/{chat4}.jsonl"  # another folder than this chat's: found through Claude Code's projects
+    m1, m2, m3 = f"fill-{name}-m1-01", f"fill-{name}-m2-02", f"fill-{name}-m3-03"
+    base = time.time() - 3600
+    def began(mid, at):
+        fields = json.dumps({"chatId": chat4, "chatTickets": "", "messageId": mid}, separators=(",", ":"))
+        return {"type": "attachment", "timestamp": iso(at), "attachment": {
+            "type": "hook_success", "hookName": "UserPromptSubmit", "hookEvent": "UserPromptSubmit", "exitCode": 0,
+            "stdout": f"\nSeamTrail fields for this message: put exactly these into every SeamTrail tool call you make for it, as they are: {fields}.",
+            "stderr": "", "content": ""}}
+    write(log4,
+          {"type": "user", "message": {"content": f"before SeamTrail {SECRET}"}, "timestamp": iso(base - 10)},
+          dict(reply("f-old", "claude-opus-5-5", i=999, o=999), timestamp=iso(base - 5)),
+          began(m1, base),
+          dict(reply("f1", "claude-opus-5-5", i=10, o=10), timestamp=iso(base + 5)),
+          began(m2, base + 20),
+          dict(reply("f2", "claude-opus-5-5", i=20, o=20), timestamp=iso(base + 30)),
+          dict(reply("f2", "claude-opus-5-5", i=20, o=20), timestamp=iso(base + 31)),
+          {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}, "timestamp": iso(base + 50)},
+          began(m3, base + 100),
+          dict(reply("f3", "claude-haiku-5-5", i=3, o=3), timestamp=iso(base + 104)))
+    helper4 = f"{T}/projects/q/{chat4}/subagents/agent-f.jsonl"
+    write(helper4, dict(reply("f4", "claude-haiku-5-5", i=7, o=7), timestamp=iso(base + 40)))
+    busy4 = f"{T}/projects/q/chat-busy-{name}-01.jsonl"
+    write(busy4, began(f"busy-{name}-01", base), dict(reply("b1", "claude-opus-5-5", i=1, o=1), timestamp=iso(base + 1)))
+    old = time.time() - 30 * 60
+    for f in (log4, helper4):
+        os.utime(f, (old, old))
+    json.dump({"chats": [{"chat": chat4, "messages": [m1, m2]}, {"chat": f"chat-busy-{name}-01", "messages": [f"busy-{name}-01"]},
+                         {"chat": "chat-not-here-0001", "messages": ["gone-0000-01"]}]}, open(GAPS, "w"))
+    if os.path.exists(f"{DATA}/fill-at"):
+        os.remove(f"{DATA}/fill-at")
+    starting = {"session_id": f"chat-start-{name}-01", "transcript_path": f"{T}/projects/p/chat-start-{name}-01.jsonl",
+                "hook_event_name": "SessionStart", "source": "startup"}
+    reset()
+    took = run("start.sh", starting, path)
+    check(f"start.sh with {name}: returns at once; the fill runs in the background", took < 1.5, f"{took:.2f}s")
+    got = wait_fill()
+    one = lambda **kw: {"models": kw["models"], "calls": kw["calls"], "subagents": kw["subagents"]}
+    want = [{"chat": chat4, "turns": [
+        {"messageId": m1, "usage": one(models={"claude-opus-5-5": zero(**{"in": 10, "out": 10, "calls": 1})}, calls=1, subagents=0),
+         "agentSec": 5},
+        {"messageId": m2, "usage": one(models={"claude-opus-5-5": zero(**{"in": 20, "out": 20, "calls": 1}),
+                                               "claude-haiku-5-5": zero(**{"in": 7, "out": 7, "calls": 1})}, calls=2, subagents=1),
+         "agentSec": 30},
+        {"messageId": m3, "usage": one(models={"claude-haiku-5-5": zero(**{"in": 3, "out": 3, "calls": 1})}, calls=1, subagents=0),
+         "agentSec": 4},
+    ]}]
+    check(f"start.sh with {name}: each message of a listed chat counted again, apart; not one being written, not one not here",
+          got == want, json.dumps(got))
+    check(f"start.sh with {name}: no words leave", SECRET not in open(LOG).read(), open(LOG).read()[:300])
+    reset()
+    run("start.sh", starting, path)
+    time.sleep(1.5)
+    check(f"start.sh with {name}: not again within six hours", "/hook/turns/gaps" not in open(LOG).read(), open(LOG).read()[:300])
+    refilled[name] = json.loads(json.dumps(got).replace(f"-{name}-", "-X-"))
+
 if len(first) == 2:
     check("node and python3 count the same", first["node"] == first["python3"], json.dumps(first))
+if len(refilled) == 2:
+    check("node and python3 count a chat again the same", refilled["node"] == refilled["python3"], json.dumps(refilled))
 print("ALL PASSED" if not fail else "SOME FAILED")
 raise SystemExit(1 if fail else 0)
 PY

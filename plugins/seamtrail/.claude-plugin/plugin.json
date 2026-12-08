@@ -1,7 +1,7 @@
 {
   "name": "seamtrail",
-  "description": "SeamTrail, your team's shared memory, in Claude Code: each chat asks once which SeamTrail project it is for, then gets that project's context, the news that touches its own work, and at every message the latest memory about the tickets you name and what the message is about — found from a hint cut from that message on your computer, with no code, secrets or credentials — saves only into it, keeps a cleaned cut of what you asked and what Claude did in each message as the chat's history, counts how long Claude worked on each message and its tokens — numbers only, read from Claude Code's own log on your computer, never its words — with whether Claude Code is on a plan or billed per token, and is reminded at turn end to save what was decided.",
-  "version": "0.10.1",
+  "description": "SeamTrail, your team's shared memory, in Claude Code: each chat asks once which SeamTrail project it is for, then gets that project's context, the news that touches its own work, and at every message the latest memory about the tickets you name and what the message is about — found from a hint cut from that message on your computer, with no code, secrets or credentials — saves only into it, keeps a cleaned cut of what you asked and what Claude did in each message as the chat's history, counts how long Claude worked on each message and its tokens — numbers only, read from Claude Code's own log on your computer, never its words, including a message sent while Claude was still answering or one that was stopped — with whether Claude Code is on a plan or billed per token, and is reminded at turn end to save what was decided.",
+  "version": "0.11.0",
   "author": {
     "name": "SeamTrail"
   },

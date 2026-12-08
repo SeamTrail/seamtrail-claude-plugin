@@ -6,6 +6,13 @@
 # SeamTrail project is this chat for?" — the git remote and branch only order its options).
 # It also keeps, on this computer, the chat's project, so the turn-end check (stop.sh) names it — or stays quiet.
 # Silent on any failure — a hook must never get in the way.
+#
+# SEAM-391 (founder 2026-12-08: "time and tokens and its costing should be exact without any guessing") · At most every
+# six hours, at a chat's start, in the background: SeamTrail lists this person's chats with messages whose numbers never
+# came (sent while Claude was still answering, stopped, failed, or from a plugin before it counted them), and usage.js
+# (or usage.py) counts each such chat again from Claude Code's own log on this computer, so SeamTrail can fill them and
+# give tokens counted with a later message back to their own. What leaves this computer: numbers only — chat and
+# message ids, each model's tokens, how long Claude worked — never a word. A chat whose log is not here stays as it is.
 
 token="${CLAUDE_PLUGIN_OPTION_SEAMTRAIL_TOKEN:-$SEAMTRAIL_TOKEN}"
 url="${CLAUDE_PLUGIN_OPTION_SEAMTRAIL_URL:-${SEAMTRAIL_URL:-https://mcp.seamtrail.com/mcp}}"
@@ -57,4 +64,39 @@ if curl -s -f -G --max-time 10 "${url%/}/hook/start" \
   fi
 fi
 rm -rf "$tmp"
+
+# SEAM-391: the fill, at most every six hours (marked before it runs, so two chats starting together run it once).
+log=$(printf '%s' "$input" | grep -o '"transcript_path"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+mark="$data/fill-at"
+if [ -n "$data" ] && [ -n "$log" ] && { [ ! -f "$mark" ] || [ -n "$(find "$mark" -mmin +360 2>/dev/null)" ]; }; then
+  here=$(dirname "$0")
+  # node, else python3 — but not macOS's stand-in without the developer tools, which would open an install window.
+  js=""
+  command -v node >/dev/null 2>&1 && js=node
+  py=""
+  if [ -z "$js" ]; then
+    py=$(command -v python3 2>/dev/null)
+    if [ -n "$py" ] && [ "$(uname)" = Darwin ] && [ "$py" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; then py=""; fi
+  fi
+  if { [ -n "$js" ] || [ -n "$py" ]; } && mkdir -p "$data" 2>/dev/null && : > "$mark" 2>/dev/null; then
+    (
+      gaps=$(mktemp 2>/dev/null) || exit 0
+      out=$(mktemp 2>/dev/null) || { rm -f "$gaps"; exit 0; }
+      if curl -s -f --max-time 10 "${url%/}/hook/turns/gaps" -H "Authorization: Bearer $token" -o "$gaps" 2>/dev/null \
+        && grep -q '"messages"' "$gaps"; then
+        if [ -n "$js" ]; then nice node "$here/usage.js" fill "$data" "$log" "$gaps" > "$out" 2>/dev/null
+        else nice "$py" -I "$here/usage.py" fill "$data" "$log" "$gaps" > "$out" 2>/dev/null
+        fi
+        # One chat a line, read from a file (a long line read from a pipe goes a byte at a time).
+        while IFS= read -r line; do
+          case "$line" in
+            "{"*) printf '%s' "$line" | curl -s --max-time 10 -X POST "${url%/}/hook/turns/fill" \
+              -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-binary @- -o /dev/null 2>/dev/null ;;
+          esac
+        done < "$out"
+      fi
+      rm -f "$gaps" "$out"
+    ) >/dev/null 2>&1 </dev/null &
+  fi
+fi
 exit 0
