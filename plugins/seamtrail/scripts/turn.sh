@@ -20,6 +20,11 @@
 # cache, web searches; never a word. Claude Code writes its log a moment after the turn ends, so in the background the
 # count first waits until the log has stopped growing (at most 8 seconds) and says how long ago the turn ended
 # (endedAgoSec). Tokens written after the count (when Claude goes on after a stop) are counted with the next message.
+#
+# SEAM-392 (founder 2026-12-08: "time and tokens and its costing should be exact without any guessing") · What tied the
+# turn to a task goes with it, ticket numbers only: askedTickets, those in the person's own message (message.sh's; the
+# reply's are still in tickets, but never tie the turn to a task), and, from the count, commitTickets and branchTickets
+# (usage.js says how they are read).
 
 token="${CLAUDE_PLUGIN_OPTION_SEAMTRAIL_TOKEN:-$SEAMTRAIL_TOKEN}"
 url="${CLAUDE_PLUGIN_OPTION_SEAMTRAIL_URL:-${SEAMTRAIL_URL:-https://mcp.seamtrail.com/mcp}}"
@@ -72,7 +77,8 @@ if [ -n "$js" ]; then
         }
         const asked = typeof t.hint === "string" && t.hint ? t.hint : null;
         if (!asked && !did && !keys.size) return;
-        const out = { chat, messageId: id, asked, did, tickets: [...keys].sort().join(",") };
+        const out = { chat, messageId: id, asked, did, tickets: [...keys].sort().join(","),
+          askedTickets: t.fromPerson === false ? "" : String(t.tickets || "") };
         // SEAM-365: how long Claude worked on the message, from its start (message.sh) to this stop.
         if (Number.isFinite(t.startedAt) && t.startedAt > 0)
           out.agentSec = Math.max(0, Math.round(Date.now() / 1000) - Math.round(t.startedAt));
@@ -106,7 +112,8 @@ if isinstance(reply, str) and reply.strip():
         pass
 asked = t.get("hint") if isinstance(t.get("hint"), str) and t.get("hint") else None
 if asked or did or keys:
-    out = {"chat": chat, "messageId": mid, "asked": asked, "did": did, "tickets": ",".join(sorted(keys))}
+    out = {"chat": chat, "messageId": mid, "asked": asked, "did": did, "tickets": ",".join(sorted(keys)),
+           "askedTickets": "" if t.get("fromPerson") is False else str(t.get("tickets") or "")}
     began = t.get("startedAt")
     if isinstance(began, (int, float)) and not isinstance(began, bool) and began > 0:
         out["agentSec"] = max(0, int(time.time() + 0.5) - int(began + 0.5))

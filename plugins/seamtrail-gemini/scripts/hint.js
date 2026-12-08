@@ -58,6 +58,11 @@ function hintOf(raw) {
   return chars(hint).slice(0, MAX).join("");
 }
 
+// SEAM-392 · Words the person did not write also come in as a message: Claude Code's notice that a helper task ended, a
+// helper agent's report, another chat's or a teammate's message. They ask nothing, so such a message says fromPerson:
+// false and the ticket numbers in it never tie its work to a task (turn.sh, usage.js). The same rule as usage.js's.
+const NOT_THE_PERSON = /^\s*(<task-notification>|<agent-message[\s>]|<cross-session-message[\s>]|<teammate-message[\s>]|\[Cross-session delivery notice\]|Another Claude session sent a message)/;
+
 function ticketsOf(raw) {
   const keys = new Set();
   for (const m of raw.matchAll(/(^|[^A-Z0-9])([A-Z][A-Z0-9]{1,9}-[0-9]{1,7})/g)) keys.add(m[2]);
@@ -71,6 +76,8 @@ process.stdin.on("end", () => {
     const d = JSON.parse(s);
     const prompt = typeof d.prompt === "string" ? d.prompt : "";
     if (!d.session_id) return;
-    process.stdout.write(JSON.stringify({ chat: d.session_id, tickets: ticketsOf(prompt), hint: hintOf(prompt) }));
+    const out = { chat: d.session_id, tickets: ticketsOf(prompt), hint: hintOf(prompt) };
+    if (NOT_THE_PERSON.test(prompt)) out.fromPerson = false;
+    process.stdout.write(JSON.stringify(out));
   } catch (e) {}
 });

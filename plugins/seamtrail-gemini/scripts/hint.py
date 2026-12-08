@@ -70,6 +70,12 @@ def hint_of(raw):
     return hint[:MAX]
 
 
+# SEAM-392 · Words the person did not write also come in as a message: Claude Code's notice that a helper task ended, a
+# helper agent's report, another chat's or a teammate's message. They ask nothing, so such a message says fromPerson:
+# false and the ticket numbers in it never tie its work to a task (turn.sh, usage.py). The same rule as usage.py's.
+NOT_THE_PERSON = re.compile(r"^\s*(<task-notification>|<agent-message[\s>]|<cross-session-message[\s>]|<teammate-message[\s>]|\[Cross-session delivery notice\]|Another Claude session sent a message)")
+
+
 def tickets_of(raw):
     keys = sorted({m.group(2) for m in re.finditer(r"(^|[^A-Z0-9])([A-Z][A-Z0-9]{1,9}-[0-9]{1,7})", raw)})
     return ",".join(keys[:5])
@@ -79,6 +85,9 @@ try:
     d = json.load(sys.stdin)
     prompt = d.get("prompt") if isinstance(d.get("prompt"), str) else ""
     if d.get("session_id"):
-        sys.stdout.write(json.dumps({"chat": d["session_id"], "tickets": tickets_of(prompt), "hint": hint_of(prompt)}))
+        out = {"chat": d["session_id"], "tickets": tickets_of(prompt), "hint": hint_of(prompt)}
+        if NOT_THE_PERSON.search(prompt):
+            out["fromPerson"] = False
+        sys.stdout.write(json.dumps(out))
 except Exception:
     pass

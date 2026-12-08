@@ -5,6 +5,8 @@
 # message, with how long Claude worked. Needs node or python3. No network: curl is a stand-in that logs what it was given.
 # SEAM-391 · a message that got no turn end (sent while Claude was still answering, stopped, failed) gets it when the
 # next message begins; and at a chat's start, now and then, the chats SeamTrail lists are counted again from their logs.
+# SEAM-392 · with the numbers, what tied the turn to a task: the ticket numbers in the person's own message, in the
+# commits Claude made and in the branch it worked in — ticket numbers only.
 here=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 S="$here/plugins/seamtrail/scripts"
 T=$(mktemp -d)
@@ -139,7 +141,7 @@ def zero(**kw):
 
 tools = [t for t in ("node", "python3") if which(t)]
 check("at least one of node and python3 runs here", len(tools) >= 1)
-first, refilled = {}, {}
+first, refilled, ties = {}, {}, {}
 for name in tools:
     path, chat = path_with(name), f"chat-usage-{name}-01"
     log = f"{T}/projects/p/{chat}.jsonl"
@@ -284,6 +286,8 @@ for name in tools:
     check(f"message.sh with {name}: ... and its time up to the last thing written for it (the stop)",
           59 <= b.get("agentSec", -1) <= 61 and 39 <= b.get("endedAgoSec", -1) <= 45,
           json.dumps({k: b.get(k) for k in ("agentSec", "endedAgoSec")}))
+    check(f"message.sh with {name}: ... with the ticket numbers its own message named (SEAM-392); no commit, no branch",
+          b.get("askedTickets") == "PAY-7" and b.get("commitTickets") == [] and b.get("branchTickets") == [], json.dumps(b))
     check(f"message.sh with {name}: no words from the log leave", SECRET not in open(LOG).read(), open(LOG).read()[:300])
     later = turn_id(chat3)
     write(log3, reply("r-c3", "claude-opus-5-5", i=4, o=4))
@@ -298,6 +302,98 @@ for name in tools:
     time.sleep(1.5)
     check(f"message.sh with {name}: a message that got its end is not sent again", turns() == [], open(LOG).read()[:300])
 
+    # SEAM-392 · What tied the turn to a task: the ticket numbers in the person's own message (never the reply's), in the
+    # commits Claude made — the message, its -F file, git's "[branch sha] subject" line, a merge's branch — and in the
+    # branch it worked in: the chat's, and a worktree's own where it edited files or ran git. A file is read only when
+    # it has not changed since the step finished (its result's time in the log).
+    chat5 = f"chat-ties-{name}-01"
+    log5 = f"{T}/projects/p/{chat5}.jsonl"
+    repo = f"{T}/repo-{name}"
+    os.makedirs(f"{repo}/.git", exist_ok=True)
+    with open(f"{repo}/.git/HEAD", "w") as f:
+        f.write("ref: refs/heads/main\n")
+    def worktree(wt, branch, when=None):
+        g = f"{repo}/.git/worktrees/{os.path.basename(wt)}"
+        os.makedirs(g, exist_ok=True)
+        os.makedirs(f"{wt}/src", exist_ok=True)
+        with open(f"{g}/HEAD", "w") as f:
+            f.write(f"ref: refs/heads/{branch}\n")
+        with open(f"{wt}/.git", "w") as f:
+            f.write(f"gitdir: {g}\n")
+        if when is not None:
+            os.utime(f"{g}/HEAD", (when, when))
+    def note(file, text, when=None):
+        with open(file, "w") as f:
+            f.write(text)
+        if when is not None:
+            os.utime(file, (when, when))
+    wt, moved = f"{T}/wt-{name}", f"{T}/wt-moved-{name}"
+    worktree(wt, "seam-392-web")
+    # Checked out on another branch after the step: what it was then is not known, so it ties nothing.
+    worktree(moved, "pay-40-z", time.time() + 3600)
+    msg = f"{T}/msg-{name}.txt"
+    note(msg, f"PAY-21: refunds\n\nbody {SECRET}\n")
+    write(log5, reply("r-t-old", "claude-opus-5-5", i=1, o=1))
+    run("message.sh", {"session_id": chat5, "transcript_path": log5, "prompt": "build PAY-20 please"}, path)
+    def tool(tid, kind, inp, at=None):
+        row = {"type": "assistant", "cwd": repo, "gitBranch": "feature/pay-30-x",
+               "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": kind, "input": inp}]}}
+        if at is not None:
+            row["timestamp"] = iso(at)
+        return row
+    def result(tid, text, at):
+        return {"type": "user", "cwd": repo, "gitBranch": "feature/pay-30-x", "timestamp": iso(at),
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text}]}}
+    done = time.time() + 1
+    write(log5,
+          tool("tu-1", "Bash", {"command": f"cd {wt} && git add -A && git commit -q -F {msg}"}),
+          result("tu-1", "", done),
+          tool("tu-2", "Bash", {"command": 'git commit -m "PAY-22: docs" && git log -1'}),
+          result("tu-2", "[pay-23-branch 1a2b3c4] PAY-24: subject\n 1 file changed", done),
+          tool("tu-3", "Bash", {"command": f'git -C {wt} merge --no-ff pay-25 -m "merge it"'}),
+          result("tu-3", "Merge made by the 'ort' strategy.", done),
+          tool("tu-4", "Edit", {"file_path": f"{wt}/src/a.ts", "old_string": SECRET, "new_string": "x"}),
+          result("tu-4", "ok", done),
+          tool("tu-7", "Edit", {"file_path": f"{moved}/src/b.ts", "old_string": "a", "new_string": "b"}),
+          result("tu-7", "ok", done),
+          # A ticket number in a command that is no commit, or a file only read: neither ties the turn to it.
+          tool("tu-5", "Bash", {"command": "grep -rn PAY-26 src"}),
+          result("tu-5", "", done),
+          tool("tu-6", "Read", {"file_path": f"{T}/elsewhere/PAY-27.ts"}),
+          # A git command written into a script is not one the turn ran; a commit's message in a here-document is.
+          tool("tu-8", "Bash", {"command": "python3 - <<'PY'\nprint('git commit -m \"PAY-28: not run\"')\nPY"}),
+          result("tu-8", "", done),
+          tool("tu-9", "Bash", {"command": "git commit -m \"$(cat <<'EOF'\nPAY-29: from a here-document\n\nbody\nEOF\n)\""}),
+          result("tu-9", "", done),
+          reply("r-t1", "claude-opus-5-5", i=5, o=5))
+    reset()
+    run("turn.sh", {"session_id": chat5, "transcript_path": log5, "hook_event_name": "Stop",
+                    "last_assistant_message": "Done, PAY-50 too."}, path)
+    b = wait_turn() or {}
+    check(f"turn.sh with {name}: the ticket numbers the person's own message named, apart from the reply's",
+          b.get("askedTickets") == "PAY-20" and b.get("tickets") == "PAY-20,PAY-50", json.dumps(b))
+    check(f"turn.sh with {name}: the commits' ticket numbers — the message, its -F file, git's line, a merge's branch",
+          b.get("commitTickets") == ["PAY-21", "PAY-22", "PAY-23", "PAY-24", "PAY-25", "PAY-29"],
+          json.dumps(b.get("commitTickets")))
+    check(f"turn.sh with {name}: the branches it worked in — the chat's, and the worktree's where it edited and ran git; "
+          "not one checked out on another branch since", b.get("branchTickets") == ["PAY-30", "SEAM-392"],
+          json.dumps(b.get("branchTickets")))
+    check(f"turn.sh with {name}: still no words leave", SECRET not in open(LOG).read(), open(LOG).read()[:300])
+    ties[name] = {k: b.get(k) for k in ("askedTickets", "commitTickets", "branchTickets")}
+    # Words the person did not write (here Claude Code's notice that a helper task ended) ask nothing: the ticket
+    # numbers in them stay the message's, but never tie its work to a task.
+    run("message.sh", {"session_id": chat5, "transcript_path": log5,
+                       "prompt": "<task-notification>\n<task-id>b1</task-id>\n<summary>PAY-62 is done</summary>\n</task-notification>"},
+        path)
+    write(log5, reply("r-t2", "claude-opus-5-5", i=2, o=2))
+    reset()
+    run("turn.sh", {"session_id": chat5, "transcript_path": log5, "hook_event_name": "Stop", "last_assistant_message": "Seen."},
+        path)
+    b = wait_turn() or {}
+    check(f"turn.sh with {name}: a message the person did not write ties nothing by its words",
+          b.get("askedTickets") == "" and b.get("tickets") == "PAY-62", json.dumps(b))
+    ties[name]["notTheirs"] = b.get("askedTickets")
+
     # SEAM-391 · At a chat's start, at most every six hours: the chats SeamTrail lists are counted again from their logs,
     # each message apart (where it began in the log), a helper agent's reply with the message it was written in, never
     # the history before SeamTrail's first message — numbers only. A chat whose log is not here, or is being written
@@ -305,7 +401,13 @@ for name in tools:
     chat4 = f"chat-fill-{name}-01"
     log4 = f"{T}/projects/q/{chat4}.jsonl"  # another folder than this chat's: found through Claude Code's projects
     m1, m2, m3 = f"fill-{name}-m1-01", f"fill-{name}-m2-02", f"fill-{name}-m3-03"
+    m4, m5, m6 = f"fill-{name}-m4-04", f"fill-{name}-m5-05", f"fill-{name}-m6-06"
     base = time.time() - 3600
+    # SEAM-392: counted again an hour later, a worktree and a commit's message file unchanged since are read as they
+    # were then; those changed since (wt, msg: just now) are not.
+    kept, kept_msg = f"{T}/wt-kept-{name}", f"{T}/msg-kept-{name}.txt"
+    worktree(kept, "pay-39-x", base - 100)
+    note(kept_msg, "PAY-38: old\n", base - 100)
     def began(mid, at):
         fields = json.dumps({"chatId": chat4, "chatTickets": "", "messageId": mid}, separators=(",", ":"))
         return {"type": "attachment", "timestamp": iso(at), "attachment": {
@@ -317,14 +419,40 @@ for name in tools:
           dict(reply("f-old", "claude-opus-5-5", i=999, o=999), timestamp=iso(base - 5)),
           began(m1, base),
           dict(reply("f1", "claude-opus-5-5", i=10, o=10), timestamp=iso(base + 5)),
+          # SEAM-392: m2's own words name two tickets; it commits a third, and works on a fourth's branch. Read from the
+          # log alone: a -F file and a worktree's branch are not read now, long after the turn.
+          {"type": "user", "message": {"content": "now PAY-31 and PAY-32"}, "timestamp": iso(base + 19)},
           began(m2, base + 20),
           dict(reply("f2", "claude-opus-5-5", i=20, o=20), timestamp=iso(base + 30)),
           dict(reply("f2", "claude-opus-5-5", i=20, o=20), timestamp=iso(base + 31)),
-          {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}, "timestamp": iso(base + 50)},
+          dict(tool("tf-1", "Bash", {"command": f'cd {wt} && git commit -q -m "PAY-34: x" && git commit -F {msg} && '
+                                                f'cd {kept} && git commit -F {kept_msg}'}, base + 32),
+               gitBranch="seam-35-y"),
+          {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tf-1", "content": "ok"}]},
+           "timestamp": iso(base + 50)},
+          {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "queued PAY-33"}, "timestamp": iso(base + 99)},
           began(m3, base + 100),
-          dict(reply("f3", "claude-haiku-5-5", i=3, o=3), timestamp=iso(base + 104)))
+          dict(reply("f3", "claude-haiku-5-5", i=3, o=3), timestamp=iso(base + 104)),
+          # SEAM-392: a helper agent's report starts m4 and a helper task's notice m5: words the person did not write
+          # ask nothing. A line Claude Code adds after the person's words (an image's note) does not hide them (m6).
+          {"type": "attachment", "timestamp": iso(base + 110), "attachment": {
+              "type": "queued_command", "prompt": '<agent-message from="a1">PAY-60 built</agent-message>',
+              "commandMode": "prompt", "isMeta": True, "origin": {"kind": "peer", "from": "a1"}}},
+          began(m4, base + 111),
+          dict(reply("f5", "claude-haiku-5-5", i=1, o=1), timestamp=iso(base + 115)),
+          {"type": "user", "origin": {"kind": "task-notification"}, "timestamp": iso(base + 120),
+           "message": {"content": "<task-notification>\n<summary>PAY-61 done</summary>\n</task-notification>"}},
+          began(m5, base + 121),
+          dict(reply("f6", "claude-haiku-5-5", i=1, o=1), timestamp=iso(base + 125)),
+          {"type": "user", "origin": {"kind": "human"}, "timestamp": iso(base + 130),
+           "message": {"content": [{"type": "image", "source": {}}, {"type": "text", "text": "see PAY-63"}]}},
+          {"type": "user", "isMeta": True, "timestamp": iso(base + 130),
+           "message": {"content": [{"type": "text", "text": "[Image: source: /x/PAY-64.png]"}]}},
+          began(m6, base + 131),
+          dict(reply("f7", "claude-haiku-5-5", i=1, o=1), timestamp=iso(base + 135)))
     helper4 = f"{T}/projects/q/{chat4}/subagents/agent-f.jsonl"
-    write(helper4, dict(reply("f4", "claude-haiku-5-5", i=7, o=7), timestamp=iso(base + 40)))
+    write(helper4, dict(reply("f4", "claude-haiku-5-5", i=7, o=7), timestamp=iso(base + 40)),
+          tool("th-1", "Bash", {"command": 'git commit -m "PAY-37: helper"'}, base + 41))
     busy4 = f"{T}/projects/q/chat-busy-{name}-01.jsonl"
     write(busy4, began(f"busy-{name}-01", base), dict(reply("b1", "claude-opus-5-5", i=1, o=1), timestamp=iso(base + 1)))
     old = time.time() - 30 * 60
@@ -343,13 +471,16 @@ for name in tools:
     one = lambda **kw: {"models": kw["models"], "calls": kw["calls"], "subagents": kw["subagents"]}
     want = [{"chat": chat4, "turns": [
         {"messageId": m1, "usage": one(models={"claude-opus-5-5": zero(**{"in": 10, "out": 10, "calls": 1})}, calls=1, subagents=0),
-         "agentSec": 5},
+         "agentSec": 5, "askedTickets": "", "commitTickets": [], "branchTickets": []},
         {"messageId": m2, "usage": one(models={"claude-opus-5-5": zero(**{"in": 20, "out": 20, "calls": 1}),
                                                "claude-haiku-5-5": zero(**{"in": 7, "out": 7, "calls": 1})}, calls=2, subagents=1),
-         "agentSec": 30},
+         "agentSec": 30, "askedTickets": "PAY-31,PAY-32", "commitTickets": ["PAY-34", "PAY-37", "PAY-38"],
+         "branchTickets": ["PAY-30", "PAY-39", "SEAM-35"]},
         {"messageId": m3, "usage": one(models={"claude-haiku-5-5": zero(**{"in": 3, "out": 3, "calls": 1})}, calls=1, subagents=0),
-         "agentSec": 4},
-    ]}]
+         "agentSec": 4, "askedTickets": "PAY-33", "commitTickets": [], "branchTickets": []},
+    ] + [{"messageId": m, "usage": one(models={"claude-haiku-5-5": zero(**{"in": 1, "out": 1, "calls": 1})}, calls=1, subagents=0),
+          "agentSec": 4, "askedTickets": asked, "commitTickets": [], "branchTickets": []}
+         for m, asked in ((m4, ""), (m5, ""), (m6, "PAY-63"))]}]
     check(f"start.sh with {name}: each message of a listed chat counted again, apart; not one being written, not one not here",
           got == want, json.dumps(got))
     check(f"start.sh with {name}: no words leave", SECRET not in open(LOG).read(), open(LOG).read()[:300])
@@ -363,6 +494,8 @@ if len(first) == 2:
     check("node and python3 count the same", first["node"] == first["python3"], json.dumps(first))
 if len(refilled) == 2:
     check("node and python3 count a chat again the same", refilled["node"] == refilled["python3"], json.dumps(refilled))
+if len(ties) == 2:
+    check("node and python3 read what a turn did the same", ties["node"] == ties["python3"], json.dumps(ties))
 print("ALL PASSED" if not fail else "SOME FAILED")
 raise SystemExit(1 if fail else 0)
 PY

@@ -82,7 +82,8 @@ if [ -n "$data" ] && [ -n "$log" ] && { [ ! -f "$mark" ] || [ -n "$(find "$mark"
     (
       gaps=$(mktemp 2>/dev/null) || exit 0
       out=$(mktemp 2>/dev/null) || { rm -f "$gaps"; exit 0; }
-      if curl -s -f --max-time 10 "${url%/}/hook/turns/gaps" -H "Authorization: Bearer $token" -o "$gaps" 2>/dev/null \
+      # SEAM-392: ?ties=1 — also the chats whose turns were never read for what they did (commits, branch, asked).
+      if curl -s -f --max-time 10 "${url%/}/hook/turns/gaps?ties=1" -H "Authorization: Bearer $token" -o "$gaps" 2>/dev/null \
         && grep -q '"messages"' "$gaps"; then
         if [ -n "$js" ]; then nice node "$here/usage.js" fill "$data" "$log" "$gaps" > "$out" 2>/dev/null
         else nice "$py" -I "$here/usage.py" fill "$data" "$log" "$gaps" > "$out" 2>/dev/null

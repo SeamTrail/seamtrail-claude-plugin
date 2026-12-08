@@ -102,6 +102,13 @@ for name, cmd in tools:
     check(f"{name}: a plain message goes as it is", out == {"chat": "chat-1", "tickets": "PAY-4,SEAM-210", "hint": msg}, json.dumps(out))
     out = run(cmd, "update it with the new 45-day rule")
     check(f"{name}: a short message with no ticket still says what it is about", out["hint"] == "update it with the new 45-day rule" and out["tickets"] == "", json.dumps(out))
+    # SEAM-392: words the person did not write (a helper task's notice, a helper agent's report) say so; a person's never do.
+    out = run(cmd, "<task-notification>\n<summary>PAY-9 done</summary>\n</task-notification>")
+    check(f"{name}: a helper task's notice is marked as not the person's words", out.get("fromPerson") is False and out["tickets"] == "PAY-9", json.dumps(out))
+    out = run(cmd, '<agent-message from="a1">PAY-9 built</agent-message>')
+    check(f"{name}: so is a helper agent's report", out.get("fromPerson") is False, json.dumps(out))
+    out = run(cmd, "what did the <task-notification> say about PAY-9?")
+    check(f"{name}: a person who quotes one is still the person", "fromPerson" not in out, json.dumps(out))
     out = run(cmd, "keep /Users/priya/work/code/seamtrail and the word internationalization")
     check(f"{name}: a long path or word without digits stays", "/Users/priya/work/code/seamtrail" in out["hint"] and "internationalization" in out["hint"], json.dumps(out))
 
@@ -126,7 +133,8 @@ for name, cmd in tools:
 if len(tools) == 2:
     samples = ["fix it", "SEAM-1 and https://x.y/z?token=abc12345&a=1", "naïve café — résumé ✓ 😀 " * 40,
                "```\ncode\n``` then words AKIAIOSFODNN7EXAMPLE", "password: x y", ("é " * 3500) + "end",
-               "the pass for stage is tiger123, login with admin / x1", "mera password tiger hai, pin 4321 — use x9 as the password"]
+               "the pass for stage is tiger123, login with admin / x1", "mera password tiger hai, pin 4321 — use x9 as the password",
+               "  <task-notification>\nPAY-9</task-notification>", "<cross-session-message from=\"x\">hi</cross-session-message>"]
     same = all(run(tools[0][1], m) == run(tools[1][1], m) for m in samples)
     check("node and python3 give the same hint", same)
 
